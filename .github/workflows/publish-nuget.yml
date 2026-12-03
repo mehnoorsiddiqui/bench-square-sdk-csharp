@@ -1,0 +1,70 @@
+name: Publish to NuGet
+
+# One-off: publishes the hand-cut patch 5.0.1 (5.0.0 + the sdk-map pagination row, PR #1).
+# Generated versions are published by the APIMatic profile, not by this workflow.
+# It lives only on the branch publish/5.0.1 and runs when that branch is pushed. It builds
+# RELEASE_REF (the release commit, which does not contain this file), pushes the package with
+# NuGet trusted publishing, then tags that commit 5.0.1.
+on:
+  push:
+    branches: ["publish/5.0.1"]
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+env:
+  VERSION: "5.0.1"
+  RELEASE_REF: 3461c9beabade88efafe28a0d3ee5c0f6f7dae0a
+  PROJECT: src/Square/Square.csproj
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the release tag
+      id-token: write   # NuGet trusted publishing (OIDC)
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_REF }}
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: The source reports the version being published
+        run: grep -F "\"X-APIMatic-Package-Version\", \"$VERSION\"" src/Square/SquareClient.cs
+
+      - name: Pack
+        run: dotnet pack "$PROJECT" -c Release -o artifacts -p:Version="$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: artifacts/*.nupkg
+
+      - name: NuGet login (OIDC)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push to NuGet
+        run: >
+          dotnet nuget push "artifacts/*.nupkg"
+          --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate
+
+      - name: Tag the release commit (if not tagged yet)
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            echo "$VERSION already exists"
+          else
+            git tag "$VERSION" "$RELEASE_REF" && git push origin "refs/tags/$VERSION"
+          fi
